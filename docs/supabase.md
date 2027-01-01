@@ -122,6 +122,11 @@ _and_ having something else apply it leaves the two disagreeing about what has
 run, which surfaces later as a `db push` failing on an object that already
 exists.
 
+**Apply a migration before deploying the app that needs it.** Launching reads
+every table at once, so a build that expects a table the database does not have
+yet fails on every screen, not just the new one. Adding a table is harmless to
+the version already deployed.
+
 ## Two gates: GRANT, then RLS
 
 These are independent, and a schema needs both. GRANT decides whether a role may
@@ -215,6 +220,9 @@ So anything spanning tables is a function in the functions migration:
   them, in one go. The auto-link screen confirms a whole page at a time; a
   partial apply would leave you guessing which half went in. Rows that are
   already linked are skipped, so a stale screen cannot double-count.
+- `save_receipt` — `save_transaction`, plus taking the receipt it came from off
+  the queue. It claims the receipt first, so two people entering the same one
+  cannot both succeed.
 - `link_imported_to_transaction` — attaches a bank row to a transaction entered
   by hand, failing if either side is already linked.
 
@@ -222,6 +230,21 @@ They are `security invoker`, so they run with the caller's own privileges and
 both gates still apply inside them. A function here is a way to do several
 things at once _under_ the policies, never a way around them. Each pins `search_path` so a caller cannot shadow `public`
 and change which tables the body means.
+
+## Receipt photos
+
+Photos waiting to be entered are in a private Storage bucket, `receipts`, which
+the receipts migration creates along with its policies; there is nothing to
+click in the dashboard. `storage.objects` is shared by every bucket in the
+project, so those policies each name the bucket. The app reads a photo through a
+signed URL that lasts an hour.
+
+Storage is outside the database's transactions, so a photo cannot be deleted
+atomically with the save that makes it unnecessary. The row is stamped
+`finished_at` in the transaction, and the client then deletes the photo and
+finally the row. If that is interrupted, the stamped row still names the photo
+and the next receipt added, entered or discarded clears it. Rows lingering with
+`finished_at` set mean the deletion is failing; the browser console says why.
 
 ## Schema notes
 

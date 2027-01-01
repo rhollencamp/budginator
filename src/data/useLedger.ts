@@ -36,6 +36,7 @@ const EMPTY: Ledger = {
   transactions: [],
   imported: [],
   expressions: [],
+  receipts: [],
 }
 
 export interface LedgerState {

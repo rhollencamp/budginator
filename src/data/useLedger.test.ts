@@ -24,6 +24,7 @@ function ledgerWith(name: string): Ledger {
     transactions: [],
     imported: [],
     expressions: [],
+    receipts: [],
   }
 }
 
