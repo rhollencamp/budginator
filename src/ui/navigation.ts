@@ -17,6 +17,7 @@
 export const VIEWS = [
   { key: 'dashboard', label: 'Budgets', title: 'Budginator' },
   { key: 'track', label: 'Track', title: 'Track Spending' },
+  { key: 'receipts', label: 'Receipts', title: 'Receipts' },
   { key: 'transactions', label: 'Transactions', title: 'Transactions' },
   { key: 'import', label: 'Import', title: 'Import' },
   { key: 'link', label: 'Link', title: 'Link Transactions' },
@@ -28,14 +29,17 @@ export const VIEWS = [
 export type View = (typeof VIEWS)[number]['key']
 
 /**
- * A screen and its parameters. `editTransaction` is reached from a list rather
- * than from the menu, which is why it is here but not in `VIEWS`.
+ * A screen and its parameters. `editTransaction` and `enterReceipt` are reached
+ * from a list rather than from the menu, which is why they are here but not in
+ * `VIEWS`.
  */
 export type Screen =
   | { view: 'dashboard' }
   | { view: 'track'; budgetId?: string }
   | { view: 'transactions'; budgetId?: string }
   | { view: 'editTransaction'; transactionId: string }
+  | { view: 'receipts' }
+  | { view: 'enterReceipt'; receiptId: string }
   | { view: 'import' }
   | { view: 'link' }
   | { view: 'autoLink' }
@@ -46,6 +50,7 @@ export const HOME: Screen = { view: 'dashboard' }
 
 export function screenTitle(screen: Screen): string {
   if (screen.view === 'editTransaction') return 'Edit Transaction'
+  if (screen.view === 'enterReceipt') return 'Enter Receipt'
 
   return VIEWS.find((entry) => entry.key === screen.view)?.title ?? 'Budginator'
 }

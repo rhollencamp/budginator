@@ -80,3 +80,15 @@ export interface AutoLinkExpression {
   expression: string
   budgetId: string
 }
+
+/**
+ * A photographed receipt waiting to be entered. It exists only while it is
+ * waiting: once its figures are in the ledger the photo is deleted.
+ */
+export interface Receipt {
+  id: string
+  /** Where the photo is stored; opaque to everything but the data layer. */
+  photoPath: string
+  /** The day the photo was taken, a first guess at the purchase date. */
+  capturedOn: IsoDate
+}

@@ -1,21 +1,12 @@
 import { useState } from 'react'
-import {
-  ActionIcon,
-  Alert,
-  Button,
-  Card,
-  Group,
-  Stack,
-  Text,
-  TextInput,
-} from '@mantine/core'
+import { Alert, Button, Card, Stack, Text, TextInput } from '@mantine/core'
 import { formatAmountInput, parseAmount } from '../budget/money'
-import { splitRemainder } from '../budget/transactions'
 import type { Budget, ImportedTransaction, Transaction } from '../budget/types'
 import { Amount } from './Amount'
 import { AmountInput } from './AmountInput'
-import { BudgetSelect } from './BudgetSelect'
 import { DateInput } from './DateInput'
+import { SplitRows } from './SplitRows'
+import { useSplitRows } from './useSplitRows'
 
 interface EditTransactionViewProps {
   transaction: Transaction
@@ -33,14 +24,6 @@ interface EditTransactionViewProps {
   onDone: () => void
 }
 
-/** A split as the form holds it: amounts are the text typed, not cents yet. */
-interface DraftRow {
-  key: number
-  budgetId: string | null
-  amount: string
-  note: string
-}
-
 export function EditTransactionView({
   transaction,
   budgets,
@@ -54,65 +37,19 @@ export function EditTransactionView({
   const [amount, setAmount] = useState(
     formatAmountInput(transaction.amountCents),
   )
-  const [rows, setRows] = useState<DraftRow[]>(() =>
-    transaction.splits.map((split, index) => ({
-      key: index,
-      budgetId: split.budgetId,
-      amount: formatAmountInput(split.amountCents),
-      note: split.note,
-    })),
-  )
-  const [nextKey, setNextKey] = useState(transaction.splits.length)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
   const totalCents = parseAmount(amount)
 
-  // A row with an unreadable amount counts as zero here so the remainder keeps
-  // updating as it is typed; the save button is what refuses to proceed.
-  const rowCents = rows.map((row) => parseAmount(row.amount) ?? 0)
-  const remainder =
-    totalCents === null
-      ? null
-      : splitRemainder(
-          totalCents,
-          rowCents.map((cents) => ({ amountCents: cents })),
-        )
-
-  const complete =
-    totalCents !== null &&
-    rows.length > 0 &&
-    rows.every(
-      (row, index) =>
-        row.budgetId !== null &&
-        parseAmount(row.amount) !== null &&
-        rowCents[index] !== 0,
-    )
-  const balanced = remainder === 0
-  const canSave = complete && balanced && !busy
-
-  const update = (key: number, patch: Partial<DraftRow>) => {
-    setRows((current) =>
-      current.map((row) => (row.key === key ? { ...row, ...patch } : row)),
-    )
-  }
-
-  const addRow = () => {
-    // A new row is pre-filled with whatever is still unaccounted for, which is
-    // the amount it almost always wants to be — splitting a receipt means
-    // peeling an amount off the total, not typing two numbers that happen to
-    // add up.
-    setRows((current) => [
-      ...current,
-      {
-        key: nextKey,
-        budgetId: null,
-        amount: remainder ? formatAmountInput(remainder) : '',
-        note: '',
-      },
-    ])
-    setNextKey((key) => key + 1)
-  }
+  const splitRows = useSplitRows(totalCents, () =>
+    transaction.splits.map((split) => ({
+      budgetId: split.budgetId,
+      amount: formatAmountInput(split.amountCents),
+      note: split.note,
+    })),
+  )
+  const canSave = splitRows.ready && !busy
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -124,13 +61,7 @@ export function EditTransactionView({
       date,
       merchant,
       amountCents: totalCents,
-      splits: rows.map((row, index) => ({
-        // `complete` has already established these are set; the assertion is
-        // for the type checker, not a claim the form makes on its own.
-        budgetId: row.budgetId as string,
-        amountCents: rowCents[index],
-        note: row.note,
-      })),
+      splits: splitRows.splits,
     })
     setBusy(false)
 
@@ -198,88 +129,7 @@ export function EditTransactionView({
           </Stack>
         </Card>
 
-        <Group justify="space-between" align="center">
-          <Text fw={600}>Split across budgets</Text>
-          <Button variant="light" size="xs" onClick={addRow} type="button">
-            Add split
-          </Button>
-        </Group>
-
-        {rows.map((row) => (
-          <Card key={row.key} withBorder padding="sm">
-            <Stack gap="sm">
-              <Group justify="space-between" wrap="nowrap" align="flex-end">
-                <BudgetSelect
-                  budgets={budgets}
-                  value={row.budgetId}
-                  onChange={(value) => update(row.key, { budgetId: value })}
-                  flex={1}
-                  required
-                />
-                <ActionIcon
-                  variant="subtle"
-                  color="red"
-                  size="lg"
-                  aria-label="Remove this split"
-                  onClick={() =>
-                    setRows((current) =>
-                      current.filter((entry) => entry.key !== row.key),
-                    )
-                  }
-                >
-                  ×
-                </ActionIcon>
-              </Group>
-
-              <AmountInput
-                label="Amount"
-                value={row.amount}
-                onChange={(value) => update(row.key, { amount: value })}
-                required
-              />
-
-              <TextInput
-                label="Note"
-                placeholder="Optional"
-                value={row.note}
-                onChange={(event) =>
-                  update(row.key, { note: event.currentTarget.value })
-                }
-              />
-            </Stack>
-          </Card>
-        ))}
-
-        {/* The splits have to account for the transaction exactly, or the
-            budgets stop adding up to the money that left the account. The
-            remainder is in cents, so there is no tolerance and no rounding:
-            either it is zero or the save is refused. */}
-        {remainder !== null && remainder !== 0 && (
-          <Alert color="yellow" variant="light" title="Splits do not add up">
-            <Group gap="xs">
-              <Text size="sm">
-                <Amount cents={remainder} /> is still unaccounted for.
-              </Text>
-              {rows.length > 0 && (
-                <Button
-                  size="compact-xs"
-                  variant="subtle"
-                  type="button"
-                  onClick={() => {
-                    const last = rows[rows.length - 1]
-                    update(last.key, {
-                      amount: formatAmountInput(
-                        (parseAmount(last.amount) ?? 0) + remainder,
-                      ),
-                    })
-                  }}
-                >
-                  Add it to the last split
-                </Button>
-              )}
-            </Group>
-          </Alert>
-        )}
+        <SplitRows budgets={budgets} state={splitRows} />
 
         <Button type="submit" disabled={!canSave} loading={busy}>
           Save

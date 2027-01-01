@@ -58,7 +58,8 @@ Three layers, and the direction of dependency between them is the point.
 `src/budget/` is the domain: the budgeting rules as pure functions, with no
 React and no network. Money (`money.ts`), calendar dates (`dates.ts`), envelope
 accrual (`budgets.ts`), CSV reading (`csv.ts`), import de-duplication
-(`importer.ts`), link suggestion (`linking.ts`), merchant rules (`autoLink.ts`),
+(`importer.ts`), link suggestion (`linking.ts`), receipt matching
+(`receipts.ts`), merchant rules (`autoLink.ts`),
 and split arithmetic (`transactions.ts`). Everything here is a function of its
 arguments — including "today", which is always a parameter — so all of it is
 testable without stubbing a clock or a server. **New rules about money go here,
@@ -68,7 +69,7 @@ not in a component.**
 what the database looks like: it maps snake_cased rows to the domain types and
 back, so a column rename never reaches a component. `useLedger.ts` is the only
 React seam onto the data — the `useGameLoop` of this repo — and `useSession.ts`
-holds the auth state.
+holds the auth state. `photo.ts` shrinks a receipt photo before it is uploaded.
 
 `src/ui/` is the screen layer. `App.tsx` holds a single `Screen` value
 (`src/ui/navigation.ts` defines it) and the header's hamburger opens a drawer
@@ -82,9 +83,10 @@ knows they are backed by a network.
 
 Tests live alongside the code they cover — Vitest with a jsdom environment
 (`vitest.config.ts`). `src/budget/*.test.ts` covers the domain and is where most
-of the coverage is; `src/ui/*.test.tsx` covers the five screens with real logic
+of the coverage is; `src/ui/*.test.tsx` covers the screens with real logic
 in them — the dashboard's figures, the split editor's balancing, Setup's rule
-editing and imported-row corrections, the link queue's batching, and sign-in —
+editing and imported-row corrections, the link queue's batching, the receipt queue and its
+form, and sign-in —
 rendered through `src/test/render.tsx` so they exercise the real theme. `App.tsx`, the
 data layer and the service-worker wiring aren't unit tested — a fake of
 PostgREST proves nothing — and are verified by running the app. The exception
@@ -145,6 +147,13 @@ needs a server.
   app draws no screen, because a screen drawn from the empty starting ledger
   says "no budgets yet" to somebody who has plenty. `docs/supabase.md` has the
   longer version.
+- **A receipt's photo is deleted once it is entered, and in that order.** The
+  photo is in Supabase Storage, which no database transaction reaches, so
+  `save_receipt` stamps `finished_at` along with the transaction and
+  `sweepReceipts` in `api.ts` then deletes the photo, and after it the row. Do
+  not simplify that to deleting the row on save: a photo whose row is gone has
+  nothing left pointing at it. A failed sweep is logged, never shown — the save
+  it follows has already landed.
 - **The service worker caches the shell and no data.** The app opens instantly
   and offline; the ledger is always fetched fresh. A cached balance is one that
   can be wrong without saying so. Offline entry, if ever wanted, is an outbox —

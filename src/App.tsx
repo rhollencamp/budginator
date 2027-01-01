@@ -13,15 +13,18 @@ import { theme } from './theme'
 import { isSupabaseConfigured } from './data/supabase'
 import { useSession } from './data/useSession'
 import { useLedger } from './data/useLedger'
+import { nextReceipt } from './budget/receipts'
 import { downloadLedger } from './data/backup'
 import * as api from './data/api'
 import { AppHeader } from './ui/AppHeader'
 import { NavDrawer } from './ui/NavDrawer'
 import { AutoLinkView } from './ui/AutoLinkView'
 import { DashboardView } from './ui/DashboardView'
+import { EnterReceiptView } from './ui/EnterReceiptView'
 import { EditTransactionView } from './ui/EditTransactionView'
 import { ImportView } from './ui/ImportView'
 import { LinkView } from './ui/LinkView'
+import { ReceiptsView } from './ui/ReceiptsView'
 import { SettingsView } from './ui/SettingsView'
 import { SetupView } from './ui/SetupView'
 import { SignInView } from './ui/SignInView'
@@ -105,11 +108,16 @@ function Shell() {
 
       <NavDrawer
         opened={menuOpened}
-        view={screen.view === 'editTransaction' ? null : screen.view}
+        view={
+          screen.view === 'editTransaction' || screen.view === 'enterReceipt'
+            ? null
+            : screen.view
+        }
         onSelect={openView}
         onClose={() => setMenuOpened(false)}
         updateReady={updateReady}
         unlinkedCount={unlinkedCount}
+        receiptCount={ledger.receipts.length}
         onUpdate={() => {
           setMenuOpened(false)
           void applyPwaUpdate()
@@ -253,6 +261,65 @@ function Screens({ screen, go, ledger, run, email }: ScreensProps) {
           onSave={(input) => run(() => api.saveTransaction(input))}
           onDelete={(id) => run(() => api.deleteTransaction(id))}
           onDone={() => go({ view: 'transactions' })}
+        />
+      )
+    }
+
+    case 'receipts':
+      return (
+        <ReceiptsView
+          receipts={ledger.receipts}
+          onAdd={(photo) => run(() => api.addReceipt(photo))}
+          onLoadPhoto={api.receiptPhotoUrl}
+          onEnter={(receiptId) => go({ view: 'enterReceipt', receiptId })}
+        />
+      )
+
+    case 'enterReceipt': {
+      const receipt = ledger.receipts.find(
+        (entry) => entry.id === screen.receiptId,
+      )
+
+      // The queue is shared, so somebody else may have got to this one first.
+      if (!receipt) {
+        return (
+          <Alert title="Nothing to enter" variant="light">
+            <Stack align="flex-start" gap="sm">
+              <Text size="sm">
+                That receipt is no longer waiting. It has been entered or
+                discarded.
+              </Text>
+              <Button variant="light" onClick={() => go({ view: 'receipts' })}>
+                Back to receipts
+              </Button>
+            </Stack>
+          </Alert>
+        )
+      }
+
+      const next = nextReceipt(ledger.receipts, receipt.id)
+      const goNext = () =>
+        go(
+          next
+            ? { view: 'enterReceipt', receiptId: next.id }
+            : { view: 'receipts' },
+        )
+
+      return (
+        <EnterReceiptView
+          // A form per receipt: without the key, moving to the next one would
+          // carry this one's figures over.
+          key={receipt.id}
+          receipt={receipt}
+          hasNext={next !== null}
+          budgets={ledger.budgets}
+          transactions={ledger.transactions}
+          imported={ledger.imported}
+          onLoadPhoto={api.receiptPhotoUrl}
+          onSave={(input) => run(() => api.saveReceipt(input))}
+          onDiscard={(id) => run(() => api.discardReceipt(id))}
+          onNext={goNext}
+          onBack={() => go({ view: 'receipts' })}
         />
       )
     }

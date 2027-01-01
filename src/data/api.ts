@@ -16,12 +16,15 @@
  * balance — not by scattering queries through the views.
  */
 import { supabase } from './supabase'
+import { shrinkPhoto } from './photo'
+import { today } from '../budget/dates'
 import type { CsvRow } from '../budget/csv'
 import type {
   AutoLinkExpression,
   BankAccount,
   Budget,
   ImportedTransaction,
+  Receipt,
   Transaction,
 } from '../budget/types'
 
@@ -74,6 +77,12 @@ interface ExpressionRow {
   budget_id: string
 }
 
+interface ReceiptRow {
+  id: string
+  photo_path: string
+  captured_on: string
+}
+
 /** Everything the app works from, read in one go. */
 export interface Ledger {
   accounts: BankAccount[]
@@ -81,6 +90,8 @@ export interface Ledger {
   transactions: Transaction[]
   imported: ImportedTransaction[]
   expressions: AutoLinkExpression[]
+  /** The receipts still waiting to be entered, oldest first. */
+  receipts: Receipt[]
 }
 
 /**
@@ -136,16 +147,17 @@ export function fetchLedger(): Promise<Ledger> {
 }
 
 async function readLedger(): Promise<Ledger> {
-  const [accounts, budgets, transactions, imported, expressions] =
+  const [accounts, budgets, transactions, imported, expressions, receipts] =
     await Promise.all([
       fetchAccounts(),
       fetchBudgets(),
       fetchTransactions(),
       fetchImported(),
       fetchExpressions(),
+      fetchReceipts(),
     ])
 
-  return { accounts, budgets, transactions, imported, expressions }
+  return { accounts, budgets, transactions, imported, expressions, receipts }
 }
 
 async function fetchAccounts(): Promise<BankAccount[]> {
@@ -242,6 +254,24 @@ async function fetchExpressions(): Promise<AutoLinkExpression[]> {
   }))
 }
 
+async function fetchReceipts(): Promise<Receipt[]> {
+  // A finished receipt is only waiting for its photo to be deleted, which is
+  // `sweepReceipts`' business and nobody else's.
+  const { data, error } = await supabase
+    .from('receipts')
+    .select('id, photo_path, captured_on')
+    .is('finished_at', null)
+    .order('created_at')
+
+  if (error) failed('load receipts', error)
+
+  return (data as ReceiptRow[]).map((row) => ({
+    id: row.id,
+    photoPath: row.photo_path,
+    capturedOn: row.captured_on,
+  }))
+}
+
 // Writes --------------------------------------------------------------------
 //
 // Anything spanning two tables goes through an RPC (see
@@ -253,6 +283,15 @@ export interface SplitInput {
   budgetId: string
   amountCents: number
   note: string
+}
+
+/** Splits in the shape the functions that take them expect. */
+function splitRows(splits: readonly SplitInput[]) {
+  return splits.map((split) => ({
+    budget_id: split.budgetId,
+    amount_cents: split.amountCents,
+    note: split.note,
+  }))
 }
 
 /**
@@ -272,11 +311,7 @@ export async function saveTransaction(input: {
     p_date: input.date,
     p_merchant: input.merchant,
     p_amount_cents: input.amountCents,
-    p_splits: input.splits.map((split) => ({
-      budget_id: split.budgetId,
-      amount_cents: split.amountCents,
-      note: split.note,
-    })),
+    p_splits: splitRows(input.splits),
   })
 
   if (error) failed('save the transaction', error)
@@ -499,4 +534,136 @@ export async function deleteExpression(id: string): Promise<void> {
     .eq('id', id)
 
   if (error) failed('delete the auto-link rule', error)
+}
+
+// Receipts -------------------------------------------------------------------
+//
+// The photo is in Storage and the queue is a table, and no transaction spans
+// the two. So each operation is ordered to fail towards something recoverable:
+// a photo is uploaded before the row that puts it on the queue, and deleted
+// before the last record of it is.
+
+const RECEIPT_BUCKET = 'receipts'
+
+/** How long a photo's URL works for, in seconds. */
+const PHOTO_URL_SECONDS = 60 * 60
+
+/** Shrinks a photo, uploads it, and puts it on the queue. */
+export async function addReceipt(photo: Blob): Promise<void> {
+  const small = await shrinkPhoto(photo)
+  const path = `${crypto.randomUUID()}.jpg`
+
+  const upload = await supabase.storage
+    .from(RECEIPT_BUCKET)
+    .upload(path, small, { contentType: 'image/jpeg' })
+
+  if (upload.error) failed('upload the photo', upload.error)
+
+  const { error } = await supabase
+    .from('receipts')
+    .insert({ photo_path: path, captured_on: today() })
+
+  if (error) {
+    // Nothing points at the photo, so it would sit in the bucket for good. The
+    // failure worth reporting is the first one, whatever becomes of this.
+    await supabase.storage.from(RECEIPT_BUCKET).remove([path])
+    failed('save the receipt', error)
+  }
+
+  sweepInBackground()
+}
+
+/** A short-lived URL for a photo; the bucket is private. */
+export async function receiptPhotoUrl(path: string): Promise<string> {
+  const { data, error } = await supabase.storage
+    .from(RECEIPT_BUCKET)
+    .createSignedUrl(path, PHOTO_URL_SECONDS)
+
+  if (error) failed('load the photo', error)
+
+  return data.signedUrl
+}
+
+/**
+ * Saves the transaction a receipt is for and takes it off the queue, all or
+ * nothing. `transactionId` is null for a new transaction, or the one already
+ * in the ledger that the receipt turned out to be.
+ */
+export async function saveReceipt(input: {
+  receiptId: string
+  transactionId: string | null
+  date: string
+  merchant: string
+  amountCents: number
+  splits: readonly SplitInput[]
+}): Promise<void> {
+  const { error } = await supabase.rpc('save_receipt', {
+    p_receipt_id: input.receiptId,
+    p_transaction_id: input.transactionId,
+    p_date: input.date,
+    p_merchant: input.merchant,
+    p_amount_cents: input.amountCents,
+    p_splits: splitRows(input.splits),
+  })
+
+  if (error) failed('save the receipt', error)
+
+  sweepInBackground()
+}
+
+/** Takes a receipt off the queue without entering anything. */
+export async function discardReceipt(id: string): Promise<void> {
+  const { error } = await supabase
+    .from('receipts')
+    .update({ finished_at: new Date().toISOString() })
+    .eq('id', id)
+    .is('finished_at', null)
+
+  if (error) failed('discard the receipt', error)
+
+  sweepInBackground()
+}
+
+/**
+ * Deletes the photos of finished receipts, then the receipts.
+ *
+ * It takes every finished receipt rather than the one just dealt with, which
+ * is what picks up after a sweep that failed or was cut off by the app
+ * closing.
+ */
+async function sweepReceipts(): Promise<void> {
+  const { data, error } = await supabase
+    .from('receipts')
+    .select('id, photo_path')
+    .not('finished_at', 'is', null)
+
+  if (error) failed('find finished receipts', error)
+
+  const finished = data as Pick<ReceiptRow, 'id' | 'photo_path'>[]
+  if (finished.length === 0) return
+
+  const removal = await supabase.storage
+    .from(RECEIPT_BUCKET)
+    .remove(finished.map((row) => row.photo_path))
+
+  if (removal.error) failed('delete the photos', removal.error)
+
+  const { error: rowError } = await supabase
+    .from('receipts')
+    .delete()
+    .in(
+      'id',
+      finished.map((row) => row.id),
+    )
+
+  if (rowError) failed('delete finished receipts', rowError)
+}
+
+/**
+ * The write that matters has already landed by the time this runs, so a failure
+ * here must not be reported as one: "could not save" would invite a second
+ * save. It is logged, and the next sweep tries again.
+ */
+function sweepInBackground(): void {
+  sweepReceipts().catch((caught) => console.warn(caught))
 }

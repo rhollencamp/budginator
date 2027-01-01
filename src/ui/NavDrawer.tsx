@@ -21,6 +21,8 @@ interface NavDrawerProps {
   onUpdate?: () => void
   /** How many imported rows are waiting to be linked, shown against Link. */
   unlinkedCount?: number
+  /** How many receipts are waiting to be entered, shown against Receipts. */
+  receiptCount?: number
 }
 
 export function NavDrawer({
@@ -31,7 +33,15 @@ export function NavDrawer({
   updateReady = false,
   onUpdate,
   unlinkedCount = 0,
+  receiptCount = 0,
 }: NavDrawerProps) {
+  // The app's two backlogs, and so the two numbers worth carrying into the
+  // menu.
+  const waiting: Partial<Record<View, number>> = {
+    link: unlinkedCount,
+    receipts: receiptCount,
+  }
+
   return (
     <Drawer
       opened={opened}
@@ -63,12 +73,8 @@ export function NavDrawer({
             label={entry.label}
             active={entry.key === view}
             onClick={() => onSelect(entry.key)}
-            // The queue of unlinked bank rows is the app's only real backlog,
-            // so it is the one number worth carrying into the menu.
             description={
-              entry.key === 'link' && unlinkedCount > 0
-                ? `${unlinkedCount} waiting`
-                : undefined
+              waiting[entry.key] ? `${waiting[entry.key]} waiting` : undefined
             }
           />
         ))}

@@ -36,6 +36,25 @@ Back-dated splits are kept rather than dropped. A split dated before its budget
 started appears in a month with a zero allowance, so it still counts against the
 total; the Django version logged a `KeyError` and lost it.
 
+## Receipts
+
+A receipt is photographed at the till and entered later, by whoever gets to it.
+Taking the photo asks for nothing else; the photo joins a shared queue under
+**Receipts**, and working through the queue shows each one above a form for its
+total, merchant, date and splits.
+
+By then the purchase may already be in the ledger, typed in at the shop or
+budgeted from the bank's record. So once the total is typed, any transaction for
+exactly that amount within five days is offered as the **same purchase**, and
+accepting it updates that transaction's splits rather than adding a second one.
+`matchReceipt` in `src/budget/receipts.ts` is the rule. If the bank has not
+reported the purchase yet, nothing special is needed: its row arrives later and
+is offered on the Link screen like any other.
+
+A receipt exists only while it is waiting. Once it is entered or discarded the
+photo is deleted, and a transaction keeps no reference to it. The JSON export
+lists the receipts still waiting but does not contain their photos.
+
 ## The import pipeline
 
 Money reaches a budget by two routes, and the app's job is to keep them from
